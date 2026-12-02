@@ -824,7 +824,7 @@ const S = {
   rbusy:false, rprog:0, rerr:'', mdlerr:'',
   armOpen:false, armTab:'how', numsOpen:false, filed:0,
   chat:[], askBusy:false,            /* השיחה עם המנטור, בתוך המעבדה */
-  ci:{summary:'', busy:false, err:'', score:null, sent:false}
+  ci:{summary:'', busy:false, err:'', note:'', score:null, sent:false}
 };
 const pred = () => S.predict[S.metric];
 const step = () => STEPS[S.i];
@@ -1149,16 +1149,22 @@ function wRuns(){
   const boxes = SIZES.map(n=>{
     const open = n===25||S.stage>=2, m = S.models[n], st = S.runs[n]||{};
     const can = open && !!m;
-    const txt = !open ? 'שלב 2' : (st.cap ? 'על הגרף' : (m ? 'מוכן להרצה' : 'אין מודל'));
+    const txt = !open ? 'שלב 2' : (st.cap ? 'על הגרף · אפשר שוב' : (m ? 'מוכן להרצה' : 'אין מודל'));
+    /* גודל שכבר רץ נשאר לחיץ. תלמיד שהעלה מודל לא נכון וגילה את זה רק
+       כשהנקודה נחתה על הגרף היה תקוע איתה: הכפתור היה disabled ולא הייתה
+       שום דרך להחליף את הנקודה. עכשיו מעלים מודל אחר בלוח 5, מריצים שוב,
+       והנקודה מוחלפת. */
     return `<button class="run ${st.cap?'done':''} ${sel===n?'on':''} ${can?'':'off'}"
-      data-run="${n}" ${can&&!st.cap?'':'disabled'}>
+      data-run="${n}" ${can?'':'disabled'}>
       <span class="n">${n}</span><span class="s">${txt}</span></button>`;
   }).join('');
-  const ready = sel && S.models[sel] && !(S.runs[sel]||{}).cap;
+  const ready = sel && S.models[sel];
+  const again = sel && (S.runs[sel]||{}).cap;
   return `<div class="runs">${boxes}</div>
     <div class="runbar">
       <button class="go" id="runReal" ${ready&&!S.rbusy?'':'disabled'}>${
-        S.rbusy ? 'רץ…' : (sel ? `הרצת המודל של ${sel}` : 'בחרו גודל')}</button>
+        S.rbusy ? 'רץ…'
+        : (sel ? (again ? `הרצה מחדש של ${sel}` : `הרצת המודל של ${sel}`) : 'בחרו גודל')}</button>
       <span class="lbl">${WEEK.benchN} תמונות · סף 0.50 · ${captured().length}/5 על הגרף</span>
       ${S.rbusy?`<div class="prog" style="flex:1;min-width:120px"><i style="width:${
         Math.round(S.rprog*100)}%"></i></div>`:''}
@@ -1336,7 +1342,7 @@ function wConc(){
 /* התיוק האמיתי: מה שהוצהר, מה שנמדד, ומה שנשאר פתוח — קובץ אחד לתיקיית
    "מחברת ניסוי" של התלמיד. עובר באותו תור של שאר הכלים, ולכן שורד גם
    רשת שנופלת באמצע ההגשה. ההרצות עצמן כבר נשלחו בזמן אמת. */
-function fileAll(){
+function fileAll(quiet){
   const m=S.metric, caps=captured(), u=currentUser();
   const claim = (MAP_CLAIMS.find(c=>c.k===S.notes.mapclaim)||{}).t || null;
   const doc = {
@@ -1360,15 +1366,16 @@ function fileAll(){
      הזמן: תיוק חוזר בלי שום שינוי נעצר כאן ואומר זאת. */
   const sig = hash32(json.replace(/"נוצר":[^\n]*/, ''));
   if (S.notes.filedSig === sig){
-    S.ci.err = 'התוצרים האלה כבר תויקו. שנו משהו ותייקו שוב, או המשיכו.';
-    render(); return;
+    if (!quiet){ S.ci.note='אין שינוי מאז ההגשה הקודמת, אז לא נשלח עותק נוסף.'; render(); }
+    return;
   }
-  fileArtifact('notebook',
-    'מעבדה-' + WEEK.id + '-' + new Date().toISOString().slice(0,10) + '.json', json);
+  /* שם קבוע לכל תלמיד לשבוע. השרת מחליף קובץ קיים באותו שם באותה תיקייה,
+     ולכן הגשה חוזרת דורסת את הקודמת ולא מוסיפה עותק. */
+  fileArtifact('notebook', 'מעבדה-' + WEEK.id + '.json', json);
   S.notes.filedSig = sig;
-  S.ci.err = '';
   S.filed = caps.length + (noiseIn()?2:0) + 1;
-  S.done.record = true; render();
+  S.done.record = true;
+  if (!quiet) render();
 }
 function hash32(s){
   let h = 5381;
@@ -1379,18 +1386,37 @@ function hash32(s){
 /* לוח 10 — ההגשה השבועית. זה החלק המוערך: שתי תמונות התקדמות וסיכום
    נשלחים למנטור, והשרת הוא זה שנותן את הציון. קודם הכפתור כאן רק הגדיל
    מונה על המסך ולא פנה לשום שרת. */
+/* כפתור אחד בסוף המטלה, ושני דברים מאחוריו: התוצר נכנס לתיקייה, והסיכום
+   נשלח למנטור לניקוד. הם מופרדים בכוונה — כשמכסת ה-API של המנטור נגמרת,
+   ההגשה עצמה חייבת להישמר בכל זאת. קודם כשל אחד הפיל את השני, והתלמיד
+   ראה "ההגשה נכשלה" אחרי שעה של עבודה בלי ששום דבר נשמר. */
 async function sendCheckIn(){
   const ci=S.ci;
   if (!ci.summary.trim()){ ci.err='צריך משפט סיכום.'; render(); return; }
-  ci.busy=true; ci.err=''; render();
+  ci.busy=true; ci.err=''; ci.note=''; render();
+
+  let filed=false, mentorErr='';
+  try{ fileAll(true); filed=true; }
+  catch(e){ mentorErr='התוצר לא נשמר — '+e.message; }
+
   try{
     const hist = S.chat.concat([{role:'user', text:ci.summary.trim()}]);
     const res = await apiCall('sendMentorMessage', { history:hist });
     S.chat = hist.concat([{role:'model', text:(res&&res.reply)||''}]);
-    S.notes.ciSent = new Date().toISOString();
     if (res && res.graded){ ci.score=res.score; S.notes.ciScore=res.score; }
-    ci.sent=true;
-  }catch(e){ ci.err='ההגשה נכשלה — '+e.message; }
+  }catch(e){ mentorErr = e.message; }
+
+  if (filed){
+    S.notes.ciSent = new Date().toISOString();
+    ci.sent = true;
+    /* נשמר — גם אם המנטור לא ענה. זו הודעה, לא כישלון. */
+    ci.note = mentorErr
+      ? 'ההגשה נשמרה אצל המורה. הציון לא ניתן כרגע — ' + mentorErr
+      : '';
+    ci.err = '';
+  } else {
+    ci.err = 'ההגשה לא נשמרה — ' + mentorErr;
+  }
   ci.busy=false; render(); save();
 }
 
@@ -1401,22 +1427,22 @@ function wRec(){
       <div class="big">${score}</div>
       <div style="font-size:17px;color:var(--ink-2);margin-top:6px">הצ׳ק-אין השבועי נוקד</div>
       ${last?`<p style="max-width:640px;margin:14px auto 0;font-size:13.5px;
-        line-height:1.65;color:var(--ink-2);text-align:start">${esc(last.text)}</p>`:''}
-      <button class="quiet" id="fileAll" style="margin-top:14px">תיוק התוצרים</button></div>`;
+        line-height:1.65;color:var(--ink-2);text-align:start">${esc(last.text)}</p>`:''}</div>`;
   if (S.notes.ciSent && !ci.err) return `<div class="doneBig">
-      <div style="font-size:19px;font-weight:900">ההגשה נשלחה</div>
-      <div style="font-size:14px;color:var(--ink-2);margin-top:6px">הציון יופיע כאן אחרי ההערכה.</div>
-      <button class="quiet" id="fileAll" style="margin-top:14px">תיוק התוצרים</button></div>`;
+      <div style="font-size:19px;font-weight:900;color:var(--ok)">✓ ההגשה נשמרה אצל המורה</div>
+      <div style="font-size:14px;color:var(--ink-2);margin-top:6px;max-width:620px;
+        margin-inline:auto">${ci.note ? esc(ci.note) : 'הציון יופיע כאן אחרי ההערכה.'}</div>
+      <button class="quiet" id="ciAgain" style="margin-top:16px">עריכה והגשה מחדש</button></div>`;
   return `<div class="fields" style="max-width:720px">
     <div><label>מה עשיתם השבוע, בקצרה</label>
       <textarea id="ciSum" style="height:92px" ${ci.busy?'disabled':''}
         placeholder="מה אימנתם, מה מדדתם, ומה הפתיע">${esc(ci.summary)}</textarea></div>
     <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
       <button class="go" id="ciSend" ${(ci.summary.trim() && !ci.busy)?'':'disabled'}>${
-        ci.busy?'שולח…':'הגשה שבועית'}</button>
-      <button class="quiet" id="fileAll">${S.notes.filedSig?'תייקו שוב':'תיוק התוצרים'}</button>
+        ci.busy?'שולח…':'הגשה'}</button>
       ${ci.err?`<span style="color:var(--err);font-size:12.5px">${esc(ci.err)}</span>`
-              :'<span style="color:var(--ink-3);font-size:12.5px">ההגשה נשלחת למנטור ומנוקדת.</span>'}
+       :ci.note?`<span style="color:var(--warn);font-size:12.5px">${esc(ci.note)}</span>`
+       :'<span style="color:var(--ink-3);font-size:12.5px">כל העבודה כבר נשמרת לבד. זו ההגשה.</span>'}
     </div></div>`;
 }
 
@@ -1607,9 +1633,14 @@ function footer(s){
   const ok = canAdvance();
   document.getElementById('prev').disabled = S.i===0;
   const nx = document.getElementById('next');
+  /* בלוח האחרון אין "הבא". קודם היה שם כפתור "סיום" ש-go(1) התעלם ממנו,
+     כי אין שלב אחרי — התלמיד לחץ ושום דבר לא קרה. ההגשה היא הכפתור שבלוח
+     עצמו, ושני כפתורי סיום מתחרים הם גרוע משאין. */
+  const lastStep = S.i===STEPS.length-1;
+  nx.style.display = lastStep ? 'none' : '';
   nx.disabled = !ok && s.id!=='record';
   /* ב-RTL הכיוון "קדימה" הוא שמאלה. */
-  nx.textContent = S.i===STEPS.length-1 ? 'סיום' : '← הבא';
+  nx.textContent = '← הבא';
   const hints = {
     exp_marked:'קראו את שלושת השלבים',
     sizes:'הורידו לפחות ערכה אחת — ואת ערכת המבחן',
@@ -1826,8 +1857,8 @@ document.addEventListener('click', e=>{
   if (T('#unlock')){ S.broken=true; S.locked=null; render(); return; }
   if (T('#numsBtn')){ S.numsOpen=!S.numsOpen; render(); return; }
   if (T('#openTM')){ window.open('https://teachablemachine.withgoogle.com/train/image','_blank','noopener,noreferrer'); return; }
-  if (T('#fileAll')){ fileAll(); return; }
   if (T('#ciSend')){ sendCheckIn(); return; }
+  if (T('#ciAgain')){ S.ci.sent=false; S.notes.ciSent=null; S.ci.note=''; render(); return; }
 });
 /* בחירת תיקיית מודל. שומרים את ה-FileList עצמו; הטעינה קורית רק בהרצה.
    הבדיקה נעשית כאן ולא בהרצה: עדיף לומר "זו לא תיקיית TM" ברגע הבחירה
@@ -1898,9 +1929,9 @@ document.addEventListener('drop', async e=>{
 });
 document.addEventListener('input', e=>{
   const t=e.target;
-  if (t.id==='ciSum'){ S.ci.summary=t.value;
+  if (t.id==='ciSum'){ S.ci.summary=t.value; save();
     const b=document.getElementById('ciSend');
-    if (b) b.disabled = !(S.ci.slots.some(Boolean) && t.value.trim() && !S.ci.busy);
+    if (b) b.disabled = !(t.value.trim() && !S.ci.busy);
     return; }
   /* הקלדה אינה מציירת מחדש, ולכן save נקרא כאן במפורש — אחרי העדכון. */
   if (t.dataset.note!=null){ S.notes[t.dataset.note]=t.value; save(); footer(step());
@@ -1998,7 +2029,7 @@ const CAN_SAVE = (()=>{ try{ return !!window.indexedDB; }catch(e){ return false;
    וכך דגל רגעי כמו "רץ עכשיו" לא יכול לשרוד לפתיחה הבאה ולנעול כפתור. */
 const SAVE_KEYS = ['i','stage','metric','predict','locked','broken','notes','done',
   'prec','cal','calXY','gotMB','claims','metQ','numsOpen','armTab','filed','nmod','nres','runs',
-  'chat'];   /* השיחה היא חלק מהעבודה של התלמיד, ולכן נשמרת איתה */
+  'chat','ci'];   /* השיחה והסיכום הם חלק מהעבודה, ולכן נשמרים איתה */
 const FILE_KEYS = ['models','nfiles'];
 
 let dbp=null;
@@ -2120,6 +2151,8 @@ async function restore(){
   ['A','B'].forEach(k=>{ if (!S.nfiles[k]) S.nmod[k]=null; });
   Object.keys(S.models).forEach(n=>{
     const m=S.models[n]; if (!m||!m.files||!m.files.length) delete S.models[n]; });
+  /* "שולח…" שנשמר באמצע שליחה היה חוזר ככפתור מושבת לנצח. */
+  S.ci.busy=false; S.ci.err='';
   if (!MET[S.metric]) S.metric='acc';
   if (!['how','why','trap','ask'].includes(S.armTab)) S.armTab='how';
   if (S.stage!==1 && S.stage!==2) S.stage=2;

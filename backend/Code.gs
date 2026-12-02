@@ -2748,6 +2748,9 @@ function saveArtifact(studentId, kind, filename, mimeType, base64) {
       replaceModelFile(studentId, String(filename));
     }
     const name = safeFileName(filename);
+    // הגשת המעבדה היא מסמך אחד לשבוע, בשם קבוע. הגשה חוזרת מחליפה אותו
+    // במקום להוסיף עותק - אותה התנהגות שכבר קיימת ללוקר המודלים.
+    if (kind === 'notebook') replaceArtifactByName(studentId, kind, name);
     const blob = Utilities.newBlob(Utilities.base64Decode(base64),
       mimeType || 'application/octet-stream', name);
     const file = artifactFolder(studentId, kind).createFile(blob);
@@ -2879,15 +2882,115 @@ function downloadMyModel(studentId) {
  * והתלמיד/ה לא יודע/ת איזה מהם המודל שלו/ה.
  */
 function replaceModelFile(studentId, filename) {
+  return replaceArtifactByName(studentId, 'model', filename);
+}
+
+/**
+ * מחליף תוצר קיים של אותו תלמיד, באותו סוג ובאותו שם, במקום להוסיף עותק.
+ * תלמיד אחד הגיש את אותה מטלה עשר פעמים ברצף, והמורה קיבל עשרה קבצים
+ * זהים באותה תיקייה. "הגשה" היא מסמך אחד שמתעדכן, לא יומן של לחיצות.
+ */
+function replaceArtifactByName(studentId, kind, filename) {
   const sheet = getSheet(SHEET_ARTIFACTS);
   const rows = sheetToObjects(sheet)
-    .filter(a => a.studentId === studentId && a.kind === 'model' && a.filename === filename)
+    .filter(a => a.studentId === studentId && a.kind === kind && a.filename === filename)
     .sort((a, b) => b.__row - a.__row);        // מלמטה למעלה: מחיקה לא מזיזה שורות שטרם נמחקו
   rows.forEach(function (r) {
     try { DriveApp.getFileById(r.fileId).setTrashed(true); } catch (e) {}
     sheet.deleteRow(r.__row);
   });
   return rows.length;
+}
+
+// ---------------------------------------------------------------- תחזוקה ידנית
+// שתי הפונקציות הבאות אינן חלק מה-API ואינן מגיעות מ-routeAction. מריצים
+// אותן מעורך ה-Apps Script (Run), והן פועלות בהרשאות הבעלים - ולכן הן יכולות
+// למחוק קבצים שהסקריפט יצר, מה שחיבור חיצוני לדרייב אינו יכול.
+//
+// למה בכלל נוצרו כפילויות: ההגשה שמרה את הקובץ ואז פנתה למנטור, וכשמכסת
+// ה-API של המנטור נגמרה המסך הציג "ההגשה נכשלה" למרות שהקובץ כבר נשמר.
+// התלמידות לחצו שוב ושוב. הסיבה תוקנה בדף; זה מנקה את מה שכבר הצטבר.
+
+/**
+ * משאיר לכל תלמיד/ה את ההגשה האחרונה בלבד, ומוחק את העותקים הישנים -
+ * גם מהדרייב וגם מגיליון Artifacts, כדי שלא יישארו שורות שמצביעות לכלום.
+ *
+ * ברירת המחדל היא דיווח בלבד. להרצה אמיתית: cleanupDuplicateNotebooks(true)
+ */
+function cleanupDuplicateNotebooks(apply) {
+  const sheet = getSheet(SHEET_ARTIFACTS);
+  const all = sheetToObjects(sheet).filter(a => a.kind === 'notebook');
+  const groups = {};
+  all.forEach(function (a) {
+    const key = a.studentId + '\u0000' + a.filename;
+    (groups[key] = groups[key] || []).push(a);
+  });
+
+  const lines = [];
+  let removed = 0;
+  // מלמטה למעלה על פני כל המחיקות יחד: deleteRow מזיז כל שורה שמתחתיה
+  const doomed = [];
+  Object.keys(groups).forEach(function (key) {
+    const rows = groups[key].sort((a, b) => a.__row - b.__row);
+    if (rows.length < 2) return;
+    const keep = rows[rows.length - 1];
+    lines.push(key.split('\u0000')[0] + ' · ' + rows.length + ' עותקים · נשמר ' +
+               String(keep.createdAt));
+    rows.slice(0, -1).forEach(r => doomed.push(r));
+  });
+
+  doomed.sort((a, b) => b.__row - a.__row).forEach(function (r) {
+    if (apply === true) {
+      try { DriveApp.getFileById(r.fileId).setTrashed(true); } catch (e) {}
+      sheet.deleteRow(r.__row);
+    }
+    removed++;
+  });
+
+  const report = (apply === true ? 'נמחקו ' : 'יימחקו ') + removed +
+    ' עותקים, מתוך ' + all.length + ' תוצרי מחברת, אצל ' + lines.length + ' תלמידים:\n' +
+    lines.join('\n');
+  Logger.log(report);
+  return report;
+}
+
+/**
+ * מאפס תלמיד/ה אחד/אחת: מוחק את הגשות המחברת ואת רישומי ההרצות של השבוע
+ * הנוכחי, כך שהמטלה מתחילה מאפס בצד השרת.
+ *
+ * שימו לב: ההתקדמות על המסך עצמו שמורה ב-IndexedDB בדפדפן של התלמיד/ה,
+ * ואי אפשר למחוק אותה מכאן. אחרי ההרצה הזו יש לפתוח אצלו/ה את המעבדה עם
+ * ?reset=1 פעם אחת, ולאשר.
+ *
+ * דוגמה: resetStudentLab('יהונתן123', true)
+ */
+function resetStudentLab(username, apply) {
+  const u = sheetToObjects(getSheet(SHEET_USERS))
+    .find(x => x.username === username || x.studentId === username);
+  if (!u) throw new Error('לא נמצא/ה תלמיד/ה בשם ' + username);
+
+  const week = Number(getCurrentWeekInfo(u.group).weekNumber) || 0;
+  const arts = getSheet(SHEET_ARTIFACTS);
+  const artRows = sheetToObjects(arts)
+    .filter(a => a.studentId === u.studentId && a.kind === 'notebook');
+  const runs = getSheet(SHEET_RUNS);
+  const runRows = sheetToObjects(runs)
+    .filter(r => r.studentId === u.studentId && Number(r.weekNumber) === week);
+
+  if (apply === true) {
+    artRows.sort((a, b) => b.__row - a.__row).forEach(function (r) {
+      try { DriveApp.getFileById(r.fileId).setTrashed(true); } catch (e) {}
+      arts.deleteRow(r.__row);
+    });
+    runRows.sort((a, b) => b.__row - a.__row).forEach(r => runs.deleteRow(r.__row));
+  }
+
+  const report = (apply === true ? 'אופסו' : 'יאופסו') + ' עבור ' +
+    ((u.firstName || '') + ' ' + (u.lastName || '')).trim() + ' (' + u.username + '): ' +
+    artRows.length + ' הגשות ו-' + runRows.length + ' הרצות של שבוע ' + week +
+    '.\nנותר לפתוח אצלו/ה את המעבדה פעם אחת עם ?reset=1 כדי לנקות את הדפדפן.';
+  Logger.log(report);
+  return report;
 }
 
 function getOrCreateFolderPath(pathParts) {
