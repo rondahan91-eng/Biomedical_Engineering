@@ -2993,6 +2993,16 @@ function resetStudentLab(username, apply) {
   return report;
 }
 
+// כפתור ה-Run בעורך קורא לפונקציה בלי ארגומנטים, ולכן שתי הפונקציות למעלה
+// תמיד ידווחו בלבד כשמריצים אותן ישירות. אלה העטיפות שמבצעות בפועל -
+// בוחרים אותן ברשימה ולוחצים Run. בכוונה בשם ארוך ומפורש.
+function APPLY_cleanupDuplicateNotebooks() {
+  return cleanupDuplicateNotebooks(true);
+}
+function APPLY_resetStudentLab_yehonatan() {
+  return resetStudentLab('יהונתן612', true);
+}
+
 function getOrCreateFolderPath(pathParts) {
   let folder = DriveApp.getRootFolder();
   pathParts.forEach(name => {
